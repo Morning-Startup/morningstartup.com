@@ -265,6 +265,8 @@ type Caption = {
   height: number
   colour: string
   roleColour: string
+  /** Heavier where the role is white on pink, so it stays readable */
+  roleWeight?: number
   /** First name on one line and the rest on the next */
   split: boolean
 }
@@ -279,7 +281,7 @@ function fitCaptions(ctx: Ctx, banner: Banner, style: Caption) {
       const names = style.split && space > 0 ? [name.slice(0, space), name.slice(space + 1)] : [name]
       setFont(ctx, nameSize, 800)
       const widest = Math.max(...names.map((n) => measure(ctx, n, nameSize * -0.03)))
-      setFont(ctx, roleSize, 500)
+      setFont(ctx, roleSize, style.roleWeight ?? 500)
       const roles = wrap(ctx, banner.roles[i], roleSize * -0.01, style.width)
       const height =
         names.length * nameSize * 1.02 + (roles.length ? nameSize * 0.12 + roles.length * roleSize * 1.15 : 0)
@@ -291,7 +293,7 @@ function fitCaptions(ctx: Ctx, banner: Banner, style: Caption) {
     roleSize = Math.max(14, Math.min(roleSize, nameSize * 0.72))
   }
 }
-const pick = ({ colour, roleColour }: Caption) => ({ colour, roleColour })
+const pick = ({ colour, roleColour, roleWeight = 500 }: Caption) => ({ colour, roleColour, roleWeight })
 
 /** `x` is the middle of the caption, or its left edge if `align` is left. */
 function drawCaption(
@@ -315,7 +317,7 @@ function drawCaption(
   ctx.fillStyle = fitted.colour
   names.forEach((n) => put(n, nameSize, 1.02, -0.03))
   y += nameSize * 0.12
-  setFont(ctx, roleSize, 500)
+  setFont(ctx, roleSize, fitted.roleWeight)
   ctx.fillStyle = fitted.roleColour
   roles.forEach((r) => put(lineText(r), roleSize, 1.15, -0.01))
 }
@@ -468,9 +470,9 @@ const LINEUPS: Record<'mug' | 'highlighter', Record<number, Lineup>> = {
   mug: {
     2: { size: 320, xs: [1262, 1722], nameSize: 54, roleSize: 36, floor: 840, title: 132 },
     3: { size: 262, xs: [1015, 1340, 1672], nameSize: 42, roleSize: 31, floor: 840, title: 140 },
-    4: { size: 262, xs: [258, 725, 1195, 1662], nameSize: 46, roleSize: 31, floor: 850, title: 110 },
-    5: { size: 262, xs: FIVE, nameSize: 41, roleSize: 28, floor: 850, title: 140 },
-    6: { size: 232, xs: SIX, nameSize: 37, roleSize: 26, floor: 850, title: 176 },
+    4: { size: 262, xs: [258, 725, 1195, 1662], nameSize: 46, roleSize: 34, floor: 850, title: 110 },
+    5: { size: 262, xs: FIVE, nameSize: 41, roleSize: 30, floor: 850, title: 140 },
+    6: { size: 232, xs: SIX, nameSize: 37, roleSize: 28, floor: 850, title: 176 },
   },
   highlighter: {
     2: { size: 335, xs: [1240, 1711], nameSize: 54, roleSize: 36, floor: 800, title: 128 },
@@ -512,8 +514,9 @@ function drawOne(ctx: Ctx, banner: Banner, logos: Logos): Spot[] {
     roleSize: 38,
     width: 760,
     height: 165,
-    colour: INK,
-    roleColour: mug ? INK : GREY,
+    colour: mug ? WHITE : INK,
+    roleColour: mug ? WHITE : GREY,
+    roleWeight: mug ? 600 : 500,
     split: false,
   })
   drawCaption(ctx, caption, 0, 88, captionTop, 'left')
@@ -568,7 +571,8 @@ function drawLineup(ctx: Ctx, banner: Banner, logos: Logos): Spot[] {
     width: Math.min(step - 24, 2 * Math.min(xs[0], WIDTH - xs[count - 1]) - 36),
     height: HEIGHT - top - 28,
     colour: mug ? WHITE : INK,
-    roleColour: !mug ? GREY : dark ? INK : SOFT,
+    roleColour: !mug ? GREY : dark ? WHITE : SOFT,
+    roleWeight: dark ? 600 : 500,
     split: true,
   })
   xs.forEach((x, i) => drawCaption(ctx, caption, i, x, top))
