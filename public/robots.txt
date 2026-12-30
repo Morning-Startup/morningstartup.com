@@ -1,0 +1,10 @@
+# The banner maker is for organisers only, so bots stay out of it.
+User-agent: *
+Disallow: /banner
+Disallow: /api/
+
+# Search engines may open it, because that is how they see that it is marked
+# "noindex". If they were blocked, they could still list the bare address.
+User-agent: Googlebot
+User-agent: Bingbot
+Disallow: /api/
