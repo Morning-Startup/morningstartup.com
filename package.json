@@ -3,14 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/copy-banner-files.js",
     "dev": "next dev",
+    "prebuild": "node scripts/copy-banner-files.js",
     "build": "next build",
     "start": "next start",
     "lint": "next lint"
   },
   "dependencies": {
+    "@gradio/client": "2.9.0",
     "@heroicons/react": "^2.2.0",
+    "@vladmandic/face-api": "1.7.15",
     "next": "^14.2.35",
+    "onnxruntime-web": "1.31.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },
