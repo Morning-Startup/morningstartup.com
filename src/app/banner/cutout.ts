@@ -49,7 +49,7 @@ export function makeCanvas(width: number, height: number) {
   return canvas
 }
 
-function context(canvas: HTMLCanvasElement) {
+export function context(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('This browser cannot draw the banner.')
   return ctx
@@ -120,7 +120,16 @@ export async function findPerson(photo: HTMLCanvasElement, passcode: string) {
   return { mask: await findPersonHere(photo), note: NOTES[online] }
 }
 
-async function findPersonHere(photo: HTMLCanvasElement) {
+// The model can only work on one photo at a time
+let queue: Promise<unknown> = Promise.resolve()
+
+function findPersonHere(photo: HTMLCanvasElement) {
+  const next = queue.then(() => runModel(photo))
+  queue = next.catch(() => {})
+  return next
+}
+
+async function runModel(photo: HTMLCanvasElement) {
   const { ort, session } = await load()
 
   // Shortest side 512, both sides a multiple of 32, as the model expects
@@ -182,37 +191,43 @@ export function applyMask(photo: HTMLCanvasElement, mask: HTMLCanvasElement, tri
   return out
 }
 
-export type Bounds = { top: number; bottom: number; headX: number }
+const greys = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>()
 
-/** Finds the subject, in fractions of the photo's size. */
-export function findBounds(cutout: HTMLCanvasElement): Bounds {
-  const S = 160
-  const small = makeCanvas(S, S)
-  const ctx = context(small)
-  ctx.drawImage(cutout, 0, 0, S, S)
-  const { data } = ctx.getImageData(0, 0, S, S)
-
-  const rows: { count: number; sum: number }[] = []
-  for (let y = 0; y < S; y++) {
-    let count = 0
-    let sum = 0
-    for (let x = 0; x < S; x++) {
-      if (data[(y * S + x) * 4 + 3] > 128) {
-        count++
-        sum += x + 0.5
-      }
+/** A black and white copy, with the contrast evened out so mixed photos match. */
+export function toGrey(photo: HTMLCanvasElement) {
+  const known = greys.get(photo)
+  if (known) return known
+  const { width, height } = photo
+  const out = makeCanvas(width, height)
+  const ctx = context(out)
+  ctx.drawImage(photo, 0, 0)
+  const image = ctx.getImageData(0, 0, width, height)
+  const { data } = image
+  const counts = new Array<number>(256).fill(0)
+  let total = 0
+  for (let i = 0; i < data.length; i += 4) {
+    const v = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])
+    data[i] = v
+    if (data[i + 3] > 200) {
+      counts[v]++
+      total++
     }
-    rows.push({ count, sum })
   }
-
-  const top = rows.findIndex((r) => r.count > 1)
-  if (top < 0) return { top: 0, bottom: 1, headX: 0.5 }
-  let bottom = S
-  while (bottom > top + 1 && rows[bottom - 1].count <= 1) bottom--
-
-  // The head is roughly the top third of the subject
-  const head = rows.slice(top, top + Math.max(1, Math.round((bottom - top) * 0.35)))
-  const count = head.reduce((n, r) => n + r.count, 0)
-  const sum = head.reduce((n, r) => n + r.sum, 0)
-  return { top: top / S, bottom: bottom / S, headX: count ? sum / count / S : 0.5 }
+  const level = (share: number) => {
+    let seen = 0
+    for (let v = 0; v < 256; v++) {
+      seen += counts[v]
+      if (seen >= total * share) return v
+    }
+    return 255
+  }
+  const low = level(0.01) * 0.6
+  const range = Math.max(60, level(0.985) - low)
+  for (let i = 0; i < data.length; i += 4) {
+    const v = Math.min(255, Math.max(0, ((data[i] - low) * 255) / range))
+    data[i] = data[i + 1] = data[i + 2] = v
+  }
+  ctx.putImageData(image, 0, 0)
+  greys.set(photo, out)
+  return out
 }

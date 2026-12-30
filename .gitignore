@@ -45,3 +45,4 @@ next-env.d.ts
 
 # banner maker runtime, copied from node_modules at build
 /public/banner/ort/
+/public/banner/face/
