@@ -2,26 +2,28 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  CIRCLES,
   HEIGHT,
+  MAX_SPEAKERS,
   WIDTH,
+  circleRadius,
   drawBanner,
+  isRow,
   loadFonts,
-  type LayoutName,
+  type Circle,
+  type Layout,
   type Photo,
 } from './draw'
 import { applyMask, findBounds, findPerson, hasTransparency, makeCanvas } from './cutout'
 
 const MAX_PHOTO_SIDE = 2000
-const DRAFT_KEY = 'banner-draft'
+const DRAFT_KEY = 'banner-draft-2'
 
-type Text = {
-  layout: LayoutName
+type Text = Layout & {
   title: string
   subtitle: string
-  name1: string
-  name2: string
-  role: string
+  names: string[]
+  roles: string[]
+  sharedRole: string
   titleScale: number
 }
 
@@ -38,18 +40,23 @@ type Slot = {
   baseScale: number
 }
 
+const each = <T,>(value: T): T[] => Array.from({ length: MAX_SPEAKERS }, () => value)
+
 const EMPTY: Text = {
-  layout: 'one',
+  count: 1,
+  stacked: false,
   title: '',
   subtitle: '',
-  name1: '',
-  name2: '',
-  role: '',
+  names: each(''),
+  roles: each(''),
+  sharedRole: '',
   titleScale: 1,
 }
 
 const fieldClass =
   'block w-full rounded-lg border border-gray-300 bg-white px-4 py-3 text-base text-gray-900 placeholder-gray-400 focus:border-purple-500 focus:outline-none focus:ring-2 focus:ring-purple-500'
+const choiceClass =
+  'flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-gray-300 px-2 py-3 text-sm font-medium text-gray-700 has-[:checked]:border-purple-600 has-[:checked]:bg-purple-50 has-[:checked]:text-purple-800 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-purple-500'
 const labelClass = 'mb-2 block text-sm font-medium text-gray-700'
 
 async function readPhoto(file: File) {
@@ -76,14 +83,13 @@ async function readPhoto(file: File) {
   }
 }
 
-/** Where a photo goes before anyone moves it. */
-function place(image: HTMLCanvasElement, layout: LayoutName, index: number) {
-  if (layout === 'two') {
-    const { x, y, r } = CIRCLES[index]
+/** Where a photo goes before anyone moves it. A radius of 0 means no circle. */
+function place(image: HTMLCanvasElement, r: number) {
+  if (r) {
     const scale = (r * 2) / Math.min(image.width, image.height)
     // Portrait photos usually have the face near the top
     const spare = Math.max(0, image.height * scale - r * 2)
-    return { x, y: y + spare * 0.3, scale, baseScale: scale }
+    return { x: 0, y: spare * 0.3, scale, baseScale: scale }
   }
   const { top, bottom, headX } = findBounds(image)
   const scale = (HEIGHT - 65) / ((bottom - top) * image.height)
@@ -96,7 +102,8 @@ function place(image: HTMLCanvasElement, layout: LayoutName, index: number) {
 }
 
 function fileName(text: Text) {
-  const names = [text.name1, text.layout === 'two' ? text.name2 : ''].filter((n) => n.trim())
+  // A panel's names would make a very long file name
+  const names = text.count > 2 ? [] : text.names.slice(0, text.count).filter((n) => n.trim())
   const base = (names.join(' and ') || text.title)
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-|-$/g, '')
@@ -104,10 +111,22 @@ function fileName(text: Text) {
   return `morning-startup-${base || 'banner'}.png`
 }
 
+/** Reads saved words, ignoring anything that isn't the shape we expect. */
+function readDraft(): Text | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null')
+    const full = (list: unknown) => Array.isArray(list) && list.length === MAX_SPEAKERS
+    const valid = saved && full(saved.names) && full(saved.roles) && saved.count >= 1 && saved.count <= MAX_SPEAKERS
+    return valid ? { ...EMPTY, ...saved } : null
+  } catch {
+    return null
+  }
+}
+
 export default function BannerPage() {
   const [text, setText] = useState<Text>(EMPTY)
-  const [slots, setSlots] = useState<(Slot | null)[]>([null, null])
-  const [busy, setBusy] = useState<string[]>(['', ''])
+  const [slots, setSlots] = useState<(Slot | null)[]>(each(null))
+  const [busy, setBusy] = useState<string[]>(each(''))
   const [error, setError] = useState('')
   const [assets, setAssets] = useState<{ logo: HTMLImageElement } | null>(null)
   const [draftLoaded, setDraftLoaded] = useState(false)
@@ -115,11 +134,19 @@ export default function BannerPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{ index: number; x: number; y: number } | null>(null)
   // Counts loads per slot, so a slow photo can't replace a newer one
-  const jobs = useRef([0, 0])
+  const jobs = useRef(each(0))
+  const circles = useRef<Circle[]>([])
+  // Lets a photo that took a while to open see the layout as it is now
+  const latest = useRef<Text>(text)
+  latest.current = text
 
-  const { layout } = text
+  const { count } = text
+  const single = count === 1
+  const row = isRow(text)
   const set = <K extends keyof Text>(key: K, value: Text[K]) =>
     setText((t) => ({ ...t, [key]: value }))
+  const setAt = (key: 'names' | 'roles', index: number, value: string) =>
+    setText((t) => ({ ...t, [key]: t[key].map((v, i) => (i === index ? value : v)) }))
   const updateSlot = useCallback((index: number, change: (slot: Slot) => Slot) => {
     setSlots((all) => all.map((s, i) => (i === index && s ? change(s) : s)))
   }, [])
@@ -136,10 +163,8 @@ export default function BannerPage() {
 
   // Remember the words, but not the photos, on this computer
   useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null')
-      if (saved && typeof saved === 'object') setText({ ...EMPTY, ...saved })
-    } catch {}
+    const saved = readDraft()
+    if (saved) setText(saved)
     setDraftLoaded(true)
   }, [])
   useEffect(() => {
@@ -153,15 +178,12 @@ export default function BannerPage() {
     const ctx = canvasRef.current?.getContext('2d')
     if (!ctx || !assets) return
     const photos: (Photo | null)[] = slots
-    drawBanner(
+    circles.current = drawBanner(
       ctx,
       {
-        layout: text.layout,
+        ...text,
         title: text.title || 'Your talk title',
-        subtitle: text.subtitle,
-        names: [text.name1 || 'Speaker name', text.name2 || 'Second speaker'],
-        role: text.role,
-        titleScale: text.titleScale,
+        names: text.names.map((n, i) => n || (text.count === 1 ? 'Speaker name' : `Speaker ${i + 1}`)),
         photos,
       },
       assets.logo,
@@ -179,7 +201,6 @@ export default function BannerPage() {
   async function addPhoto(index: number, file: File | undefined) {
     if (!file) return
     const job = ++jobs.current[index]
-    const target = layout
     setError('')
     setBusyAt(index, 'Opening the photo.')
     try {
@@ -188,7 +209,7 @@ export default function BannerPage() {
       let mask: HTMLCanvasElement | null = null
       let image = original
       let removeBackground = false
-      if (target === 'one' && !hasTransparency(original)) {
+      if (single && !hasTransparency(original)) {
         try {
           ;({ mask, image } = await cutOut(index, original, trim))
           removeBackground = true
@@ -200,7 +221,12 @@ export default function BannerPage() {
         }
       }
       if (job !== jobs.current[index]) return
-      const slot: Slot = { original, mask, image, removeBackground, trim, ...place(image, target, index) }
+      const r = circleRadius(latest.current)
+      if (r) {
+        image = original
+        removeBackground = false
+      }
+      const slot: Slot = { original, mask, image, removeBackground, trim, ...place(image, r) }
       setSlots((all) => all.map((s, i) => (i === index ? slot : s)))
     } catch (cause) {
       if (job === jobs.current[index]) {
@@ -223,7 +249,9 @@ export default function BannerPage() {
           ? { mask: slot.mask, image: applyMask(slot.original, slot.mask, slot.trim) }
           : await cutOut(index, slot.original, slot.trim)
       if (job !== jobs.current[index]) return
-      updateSlot(index, (s) => ({ ...s, ...cut, removeBackground: on }))
+      // If the layout changed to circles meanwhile, keep the whole photo
+      if (circleRadius(latest.current)) updateSlot(index, (s) => ({ ...s, mask: cut.mask }))
+      else updateSlot(index, (s) => ({ ...s, ...cut, removeBackground: on }))
     } catch (cause) {
       console.error(cause)
       setError('The background could not be removed. Check your connection and try again.')
@@ -232,16 +260,29 @@ export default function BannerPage() {
     }
   }
 
-  function changeLayout(next: LayoutName) {
-    if (next === layout) return
-    set('layout', next)
-    // Circles use the whole photo, the single layout uses the cut-out
+  function changeLayout(change: Partial<Layout>) {
+    const before = circleRadius(text)
+    const after = circleRadius({ ...text, ...change })
+    setText((t) => ({ ...t, ...change }))
+    if (before === after) return
     setSlots((all) =>
-      all.map((slot, i) => {
+      all.map((slot) => {
         if (!slot) return null
-        const cut = next === 'one' && slot.mask !== null
+        if (before && after) {
+          // Keep the crop when the circles only change size
+          const ratio = after / before
+          return {
+            ...slot,
+            x: slot.x * ratio,
+            y: slot.y * ratio,
+            scale: slot.scale * ratio,
+            baseScale: slot.baseScale * ratio,
+          }
+        }
+        // Circles use the whole photo, a single speaker uses the cut-out
+        const cut = !after && slot.mask !== null
         const image = cut && slot.mask ? applyMask(slot.original, slot.mask, slot.trim) : slot.original
-        return { ...slot, image, removeBackground: cut, ...place(image, next, i) }
+        return { ...slot, image, removeBackground: cut, ...place(image, after) }
       }),
     )
   }
@@ -249,8 +290,8 @@ export default function BannerPage() {
   function startAgain() {
     jobs.current = jobs.current.map((n) => n + 1)
     setText(EMPTY)
-    setSlots([null, null])
-    setBusy(['', ''])
+    setSlots(each(null))
+    setBusy(each(''))
     setError('')
   }
 
@@ -279,9 +320,10 @@ export default function BannerPage() {
     }
   }
   function photoAt({ x, y }: { x: number; y: number }) {
-    if (layout === 'two') {
-      for (let i = CIRCLES.length - 1; i >= 0; i--) {
-        if (slots[i] && Math.hypot(x - CIRCLES[i].x, y - CIRCLES[i].y) <= CIRCLES[i].r) return i
+    if (!single) {
+      for (let i = circles.current.length - 1; i >= 0; i--) {
+        const circle = circles.current[i]
+        if (slots[i] && Math.hypot(x - circle.x, y - circle.y) <= circle.r) return i
       }
       return -1
     }
@@ -313,12 +355,11 @@ export default function BannerPage() {
     drag.current = null
   }
 
-  const shown = layout === 'one' ? [0] : [0, 1]
+  const shown = Array.from({ length: count }, (_, i) => i)
   const missing = [
     !text.title.trim() && 'a title',
-    !text.name1.trim() && 'a speaker name',
-    layout === 'two' && !text.name2.trim() && 'the second speaker name',
-    shown.some((i) => !slots[i]) && (layout === 'one' ? 'a photo' : 'both photos'),
+    shown.some((i) => !text.names[i].trim()) && (single ? 'a speaker name' : 'a name for every speaker'),
+    shown.some((i) => !slots[i]) && (single ? 'a photo' : 'a photo for every speaker'),
   ].filter(Boolean)
   const working = shown.some((i) => busy[i])
 
@@ -383,31 +424,44 @@ export default function BannerPage() {
 
           <form onSubmit={(e) => e.preventDefault()} className="space-y-6 lg:order-1">
             <fieldset>
-              <legend className={labelClass}>Layout</legend>
-              <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    ['one', 'One speaker'],
-                    ['two', 'Two speakers'],
-                  ] as const
-                ).map(([value, label]) => (
-                  <label
-                    key={value}
-                    className="flex cursor-pointer items-center justify-center rounded-lg border border-gray-300 px-4 py-3 text-sm font-medium text-gray-700 has-[:checked]:border-purple-600 has-[:checked]:bg-purple-50 has-[:checked]:text-purple-800 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-purple-500"
-                  >
+              <legend className={labelClass}>Number of speakers</legend>
+              <div className="grid grid-cols-6 gap-2">
+                {Array.from({ length: MAX_SPEAKERS }, (_, i) => i + 1).map((n) => (
+                  <label key={n} className={choiceClass}>
                     <input
                       type="radio"
-                      name="layout"
-                      value={value}
-                      checked={layout === value}
-                      onChange={() => changeLayout(value)}
+                      name="count"
+                      value={n}
+                      checked={count === n}
+                      onChange={() => changeLayout({ count: n })}
                       className="sr-only"
                     />
-                    {label}
+                    {n}
                   </label>
                 ))}
               </div>
             </fieldset>
+
+            {count === 3 && (
+              <fieldset>
+                <legend className={labelClass}>Photos</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {[false, true].map((stacked) => (
+                    <label key={String(stacked)} className={choiceClass}>
+                      <input
+                        type="radio"
+                        name="stacked"
+                        value={stacked ? 'stacked' : 'row'}
+                        checked={text.stacked === stacked}
+                        onChange={() => changeLayout({ stacked })}
+                        className="sr-only"
+                      />
+                      {stacked ? 'Stacked on the right' : 'In a row'}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
 
             <div>
               <label htmlFor="title" className={labelClass}>
@@ -458,24 +512,39 @@ export default function BannerPage() {
 
             {shown.map((i) => {
               const slot = slots[i]
-              const key = i === 0 ? 'name1' : 'name2'
-              const who = layout === 'one' ? 'Speaker' : i === 0 ? 'First speaker' : 'Second speaker'
+              const who = single ? 'Speaker' : `Speaker ${i + 1}`
               return (
                 <div key={i} className="space-y-4 border-t border-gray-200 pt-6">
                   <div>
-                    <label htmlFor={key} className={labelClass}>
+                    <label htmlFor={`name${i}`} className={labelClass}>
                       {who} name
                     </label>
                     <input
-                      id={key}
+                      id={`name${i}`}
                       type="text"
                       maxLength={60}
                       autoComplete="off"
-                      value={text[key]}
-                      onChange={(e) => set(key, e.target.value)}
+                      value={text.names[i]}
+                      onChange={(e) => setAt('names', i, e.target.value)}
                       className={fieldClass}
                     />
                   </div>
+                  {count !== 2 && (
+                    <div>
+                      <label htmlFor={`role${i}`} className={labelClass}>
+                        {single ? 'Role or company (optional)' : `${who} role or company (optional)`}
+                      </label>
+                      <textarea
+                        id={`role${i}`}
+                        rows={row || single ? 2 : 1}
+                        maxLength={single ? 90 : 60}
+                        value={text.roles[i]}
+                        onChange={(e) => setAt('roles', i, e.target.value)}
+                        placeholder={single ? 'Fractional CTO // Tech Advisor' : 'Founder, Company'}
+                        className={fieldClass}
+                      />
+                    </div>
+                  )}
                   <div
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
@@ -517,8 +586,8 @@ export default function BannerPage() {
                             const scale = Number(e.target.value) * slot.baseScale
                             updateSlot(i, (s) => {
                               // Grow from the bottom edge, or from the middle of the circle
-                              const anchorX = layout === 'one' ? s.x : CIRCLES[i].x
-                              const anchorY = layout === 'one' ? HEIGHT : CIRCLES[i].y
+                              const anchorX = single ? s.x : 0
+                              const anchorY = single ? HEIGHT : 0
                               const ratio = scale / s.scale
                               return {
                                 ...s,
@@ -531,7 +600,7 @@ export default function BannerPage() {
                           className="h-6 w-full accent-purple-600"
                         />
                       </div>
-                      {layout === 'one' && (
+                      {single && (
                         <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-gray-700">
                           <input
                             type="checkbox"
@@ -544,7 +613,7 @@ export default function BannerPage() {
                           Remove the background
                         </label>
                       )}
-                      {layout === 'one' && slot.removeBackground && (
+                      {single && slot.removeBackground && (
                         <div>
                           <label htmlFor={`trim${i}`} className={labelClass}>
                             Trim the edges
@@ -572,20 +641,22 @@ export default function BannerPage() {
               )
             })}
 
-            <div className="border-t border-gray-200 pt-6">
-              <label htmlFor="role" className={labelClass}>
-                Role or company (optional)
-              </label>
-              <textarea
-                id="role"
-                rows={2}
-                maxLength={90}
-                value={text.role}
-                onChange={(e) => set('role', e.target.value)}
-                placeholder="Fractional CTO // Tech Advisor"
-                className={fieldClass}
-              />
-            </div>
+            {count === 2 && (
+              <div className="border-t border-gray-200 pt-6">
+                <label htmlFor="sharedRole" className={labelClass}>
+                  Roles or companies (optional)
+                </label>
+                <textarea
+                  id="sharedRole"
+                  rows={2}
+                  maxLength={90}
+                  value={text.sharedRole}
+                  onChange={(e) => set('sharedRole', e.target.value)}
+                  placeholder="Fractional CTO // Tech Advisor"
+                  className={fieldClass}
+                />
+              </div>
+            )}
           </form>
         </div>
       </div>

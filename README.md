@@ -37,4 +37,4 @@ Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/bui
 
 ## Banner maker
 
-`/banner` makes 1920 x 1080 speaker banners for Meetup. It isn't linked from the menu or indexed by search engines. Everything runs in the browser, including background removal, so photos are never uploaded. The model, fonts and their licences are listed in `public/banner/NOTICE.txt`. The `onnxruntime-web` files are copied into `public/banner/ort` by `scripts/copy-ort.js` before `dev` and `build`.
+`/banner` makes 1920 x 1080 speaker banners for Meetup, for one to six speakers. It isn't linked from the menu or indexed by search engines. Everything runs in the browser, including background removal, so photos are never uploaded. The model, fonts and their licences are listed in `public/banner/NOTICE.txt`. The `onnxruntime-web` files are copied into `public/banner/ort` by `scripts/copy-ort.js` before `dev` and `build`.
