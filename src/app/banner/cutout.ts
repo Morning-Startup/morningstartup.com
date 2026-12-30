@@ -1,8 +1,21 @@
-// Background removal. Runs entirely in the browser: photos are never uploaded.
+// Background removal. A Hugging Face model does it, through our own server.
+// If that isn't available, a smaller model in the browser does a rougher job.
 
 const ORT_PATH = '/banner/ort/'
 const MODEL_PATH = '/banner/model/modnet.onnx'
 const MODEL_SIDE = 512
+// What the Hugging Face model works at, so sending more adds nothing
+const UPLOAD_SIDE = 1024
+const UPLOAD_WAIT_MS = 58_000
+
+const SECOND_BEST = 'This is a rougher cut-out, made without Hugging Face.'
+const NOTES: Record<string, string> = {
+  none: `${SECOND_BEST} Enter the passcode, then try again for a cleaner one.`,
+  passcode: `That passcode isn't right. ${SECOND_BEST} Check the passcode, then try again.`,
+  quota: `Today's free Hugging Face time has run out. ${SECOND_BEST} Try again tomorrow for a cleaner one.`,
+  setup: `Hugging Face isn't set up on this site yet. ${SECOND_BEST}`,
+  unavailable: `Hugging Face didn't answer. ${SECOND_BEST} Try again in a minute for a cleaner one.`,
+}
 
 type Ort = typeof import('onnxruntime-web')
 type Session = import('onnxruntime-web').InferenceSession
@@ -53,8 +66,61 @@ export function hasTransparency(photo: HTMLCanvasElement) {
   return clear > 200
 }
 
-/** Returns a greyscale canvas, white where the person is. */
-export async function findPerson(photo: HTMLCanvasElement) {
+/** Asks the server for a cut-out and returns its outline, or why it couldn't. */
+async function findPersonOnline(photo: HTMLCanvasElement, passcode: string) {
+  const scale = Math.min(1, UPLOAD_SIDE / Math.max(photo.width, photo.height))
+  const small = makeCanvas(photo.width * scale, photo.height * scale)
+  const smallCtx = context(small)
+  smallCtx.imageSmoothingQuality = 'high'
+  // JPEG has no transparency, so see-through areas would turn black
+  smallCtx.fillStyle = '#fff'
+  smallCtx.fillRect(0, 0, small.width, small.height)
+  smallCtx.drawImage(photo, 0, 0, small.width, small.height)
+  const jpeg = await new Promise<Blob | null>((resolve) => small.toBlob(resolve, 'image/jpeg', 0.92))
+  if (!jpeg) return 'unavailable'
+
+  const form = new FormData()
+  form.set('passcode', passcode)
+  form.set('photo', jpeg, 'photo.jpg')
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), UPLOAD_WAIT_MS)
+  try {
+    const response = await fetch('/api/banner/cutout', { method: 'POST', body: form, signal: abort.signal })
+    if (!response.ok) {
+      const { reason } = await response.json().catch(() => ({ reason: '' }))
+      return typeof reason === 'string' && reason in NOTES ? reason : 'unavailable'
+    }
+    const cutout = await createImageBitmap(await response.blob())
+    const mask = makeCanvas(small.width, small.height)
+    const ctx = context(mask)
+    ctx.drawImage(cutout, 0, 0, mask.width, mask.height)
+    cutout.close()
+    const image = ctx.getImageData(0, 0, mask.width, mask.height)
+    for (let i = 0; i < image.data.length; i += 4) {
+      const v = image.data[i + 3]
+      image.data.set([v, v, v, 255], i)
+    }
+    ctx.putImageData(image, 0, 0)
+    return mask
+  } catch (cause) {
+    console.error(cause)
+    return 'unavailable'
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Returns a greyscale canvas, white where the person is, and a note for the
+ * person using the page when it is the rougher version.
+ */
+export async function findPerson(photo: HTMLCanvasElement, passcode: string) {
+  const online = passcode.trim() ? await findPersonOnline(photo, passcode) : 'none'
+  if (typeof online !== 'string') return { mask: online, note: '' }
+  return { mask: await findPersonHere(photo), note: NOTES[online] }
+}
+
+async function findPersonHere(photo: HTMLCanvasElement) {
   const { ort, session } = await load()
 
   // Shortest side 512, both sides a multiple of 32, as the model expects

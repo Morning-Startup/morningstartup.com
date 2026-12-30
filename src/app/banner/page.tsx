@@ -17,6 +17,7 @@ import { applyMask, findBounds, findPerson, hasTransparency, makeCanvas } from '
 
 const MAX_PHOTO_SIDE = 2000
 const DRAFT_KEY = 'banner-draft-2'
+const PASSCODE_KEY = 'banner-passcode'
 
 type Text = Layout & {
   title: string
@@ -32,6 +33,8 @@ type Slot = {
   mask: HTMLCanvasElement | null
   image: HTMLCanvasElement
   removeBackground: boolean
+  /** Set when the cut-out is the rougher version, to say why */
+  note: string
   trim: number
   x: number
   y: number
@@ -128,6 +131,7 @@ export default function BannerPage() {
   const [slots, setSlots] = useState<(Slot | null)[]>(each(null))
   const [busy, setBusy] = useState<string[]>(each(''))
   const [error, setError] = useState('')
+  const [passcode, setPasscode] = useState('')
   const [assets, setAssets] = useState<{ logo: HTMLImageElement } | null>(null)
   const [draftLoaded, setDraftLoaded] = useState(false)
   const [over, setOver] = useState(-1)
@@ -165,6 +169,9 @@ export default function BannerPage() {
   useEffect(() => {
     const saved = readDraft()
     if (saved) setText(saved)
+    try {
+      setPasscode(localStorage.getItem(PASSCODE_KEY) || '')
+    } catch {}
     setDraftLoaded(true)
   }, [])
   useEffect(() => {
@@ -190,12 +197,19 @@ export default function BannerPage() {
     )
   }, [text, slots, assets])
 
+  function changePasscode(value: string) {
+    setPasscode(value)
+    try {
+      localStorage.setItem(PASSCODE_KEY, value)
+    } catch {}
+  }
+
   async function cutOut(index: number, original: HTMLCanvasElement, trim: number) {
-    setBusyAt(index, 'Removing the background. The first photo takes a little longer.')
+    setBusyAt(index, 'Removing the background. This can take up to a minute.')
     // Give the message a chance to show before the work starts
     await new Promise((resolve) => setTimeout(resolve, 50))
-    const mask = await findPerson(original)
-    return { mask, image: applyMask(original, mask, trim) }
+    const { mask, note } = await findPerson(original, passcode)
+    return { mask, note, image: applyMask(original, mask, trim) }
   }
 
   async function addPhoto(index: number, file: File | undefined) {
@@ -209,9 +223,10 @@ export default function BannerPage() {
       let mask: HTMLCanvasElement | null = null
       let image = original
       let removeBackground = false
+      let note = ''
       if (single && !hasTransparency(original)) {
         try {
-          ;({ mask, image } = await cutOut(index, original, trim))
+          ;({ mask, image, note } = await cutOut(index, original, trim))
           removeBackground = true
         } catch (cause) {
           console.error(cause)
@@ -226,7 +241,7 @@ export default function BannerPage() {
         image = original
         removeBackground = false
       }
-      const slot: Slot = { original, mask, image, removeBackground, trim, ...place(image, r) }
+      const slot: Slot = { original, mask, image, removeBackground, note, trim, ...place(image, r) }
       setSlots((all) => all.map((s, i) => (i === index ? slot : s)))
     } catch (cause) {
       if (job === jobs.current[index]) {
@@ -237,20 +252,20 @@ export default function BannerPage() {
     }
   }
 
-  async function toggleBackground(index: number, on: boolean) {
+  async function toggleBackground(index: number, on: boolean, again = false) {
     const slot = slots[index]
     if (!slot) return
     const job = ++jobs.current[index]
     setError('')
     try {
       const cut = !on
-        ? { mask: slot.mask, image: slot.original }
-        : slot.mask
-          ? { mask: slot.mask, image: applyMask(slot.original, slot.mask, slot.trim) }
+        ? { mask: slot.mask, note: slot.note, image: slot.original }
+        : slot.mask && !again
+          ? { mask: slot.mask, note: slot.note, image: applyMask(slot.original, slot.mask, slot.trim) }
           : await cutOut(index, slot.original, slot.trim)
       if (job !== jobs.current[index]) return
       // If the layout changed to circles meanwhile, keep the whole photo
-      if (circleRadius(latest.current)) updateSlot(index, (s) => ({ ...s, mask: cut.mask }))
+      if (circleRadius(latest.current)) updateSlot(index, (s) => ({ ...s, mask: cut.mask, note: cut.note }))
       else updateSlot(index, (s) => ({ ...s, ...cut, removeBackground: on }))
     } catch (cause) {
       console.error(cause)
@@ -370,7 +385,7 @@ export default function BannerPage() {
           <div>
             <h1 className="text-3xl font-bold tracking-tight text-gray-900">Banner maker</h1>
             <p className="mt-2 text-gray-600">
-              Speaker banners for Meetup, 1920 x 1080. Photos stay on your computer.
+              Speaker banners for Meetup, 1920 x 1080.
             </p>
           </div>
           <button
@@ -545,6 +560,26 @@ export default function BannerPage() {
                       />
                     </div>
                   )}
+                  {single && (
+                    <div>
+                      <label htmlFor="passcode" className={labelClass}>
+                        Passcode
+                      </label>
+                      <input
+                        id="passcode"
+                        type="password"
+                        autoComplete="off"
+                        value={passcode}
+                        onChange={(e) => changePasscode(e.target.value)}
+                        aria-describedby="passcode-help"
+                        className={fieldClass}
+                      />
+                      <p id="passcode-help" className="mt-2 text-sm text-gray-600">
+                        Needed for the best cut-out. The photo is sent to Hugging Face to remove its background. Leave
+                        this empty to keep the photo on your computer.
+                      </p>
+                    </div>
+                  )}
                   <div
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
@@ -612,6 +647,18 @@ export default function BannerPage() {
                           />
                           Remove the background
                         </label>
+                      )}
+                      {single && slot.removeBackground && slot.note && !busy[i] && (
+                        <div className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900">
+                          <p>{slot.note}</p>
+                          <button
+                            type="button"
+                            onClick={() => toggleBackground(i, true, true)}
+                            className="mt-3 min-h-11 rounded-full border border-amber-700 px-4 font-semibold hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"
+                          >
+                            Try again
+                          </button>
+                        </div>
                       )}
                       {single && slot.removeBackground && (
                         <div>

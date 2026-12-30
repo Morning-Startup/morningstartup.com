@@ -37,4 +37,8 @@ Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/bui
 
 ## Banner maker
 
-`/banner` makes 1920 x 1080 speaker banners for Meetup, for one to six speakers. It isn't linked from the menu or indexed by search engines. Everything runs in the browser, including background removal, so photos are never uploaded. The model, fonts and their licences are listed in `public/banner/NOTICE.txt`. The `onnxruntime-web` files are copied into `public/banner/ort` by `scripts/copy-ort.js` before `dev` and `build`.
+`/banner` makes 1920 x 1080 speaker banners for Meetup, for one to six speakers. It isn't linked from the menu or indexed by search engines. Everything runs in the browser except background removal, which sends the photo through `/api/banner/cutout` to a Hugging Face Space. If that fails, or no passcode is entered, a smaller model in the browser does it instead.
+
+That route needs two environment variables: `HF_TOKEN`, a read-only Hugging Face token, and `BANNER_PASSCODE`, which organisers type on the page. `BANNER_SPACE` is optional and points it at another Space with the same API as `not-lain/background-removal`.
+
+The model, fonts and their licences are listed in `public/banner/NOTICE.txt`. The `onnxruntime-web` files are copied into `public/banner/ort` by `scripts/copy-ort.js` before `dev` and `build`.
